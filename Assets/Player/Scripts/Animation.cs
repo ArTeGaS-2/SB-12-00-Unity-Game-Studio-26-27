@@ -12,7 +12,7 @@ public class Animation : MonoBehaviour
         anime = GetComponentInChildren<Animator>();
     }
 
-    private void LateUpdate()
+    private void Update()
     {
         anime.SetBool("runKey", movement.IsRunning);
         anime.SetFloat("Walk", movement.MoveAmount);

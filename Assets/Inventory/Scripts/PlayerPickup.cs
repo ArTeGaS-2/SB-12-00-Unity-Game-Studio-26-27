@@ -12,8 +12,9 @@ public sealed class PlayerPickup : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (inventory == null) return;
         WorldPickup target = inventory.GameplayInputBlocked ? null : FindPickup();
-        if (target != null && Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame &&
+        if (target != null && Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame &&
             target.TryCollect(inventory))
             target = null;
 

@@ -53,7 +53,6 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         uiFont = Resources.Load<Font>("Fonts/RobotoMono-Regular") ?? Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         gameplayAmbient = RenderSettings.ambientLight;
         inventory = GetComponentInChildren<InventoryUI>(true);
-        EnsureCamera();
         EnsureEventSystem();
         LoadSettings();
         BuildInterface();
@@ -79,17 +78,6 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         if(paused && !leaving)RestorePausedState();
     }
 
-    void EnsureCamera()
-    {
-        if (Camera.main != null) return;
-
-        var cameraObject = new GameObject("Main Camera", typeof(Camera), typeof(AudioListener));
-        cameraObject.tag = "MainCamera";
-        var camera = cameraObject.GetComponent<Camera>();
-        camera.clearFlags = CameraClearFlags.SolidColor;
-        camera.backgroundColor = new Color(0.011f, 0.008f, 0.007f, 1f);
-        camera.transform.position = new Vector3(0f, 0f, -10f);
-    }
 
     void EnsureEventSystem()
     {

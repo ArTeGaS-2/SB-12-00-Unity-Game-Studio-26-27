@@ -555,7 +555,7 @@ public sealed class InventoryUI : MonoBehaviour
         }
         else if (!IsOpen && aimedItem != null)
         {
-            itemName = $"[E] {aimedItem.DisplayName}";
+            itemName = $"[F] {aimedItem.DisplayName}";
             description = aimedItem.Description;
         }
         else
