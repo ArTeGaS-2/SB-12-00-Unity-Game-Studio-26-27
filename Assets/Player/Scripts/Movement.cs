@@ -15,6 +15,7 @@ public class Movement : MonoBehaviour
 
     private CharacterController controller;
     private float verticalSpeed;
+    private bool sprintExhausted;
 
     public bool IsRunning { get; private set; }
     public float MoveAmount { get; private set; }
@@ -41,8 +42,8 @@ public class Movement : MonoBehaviour
         MoveAmount = move.magnitude;
         if (MoveAmount > 0.01f)
             transform.rotation = Quaternion.LookRotation(move);
-        IsRunning = Input.GetKey(KeyCode.LeftShift) && MoveAmount > 0.1f && stamina > 0f;
-        stamina = Mathf.Clamp(stamina + (IsRunning ? -20f : 15f) * Time.deltaTime, 0f, maxStamina);
+        bool sprintHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        UpdateStamina(sprintHeld, Time.deltaTime);
 
         if (controller.isGrounded && verticalSpeed < 0f)
             verticalSpeed = -2f;
@@ -52,5 +53,13 @@ public class Movement : MonoBehaviour
 
         if (txtObj != null)
             txtObj.text = $"is Running? = {IsRunning}, Stamina = {stamina}";
+    }
+
+    private void UpdateStamina(bool sprintHeld, float deltaTime)
+    {
+        if (!sprintHeld) sprintExhausted = false;
+        IsRunning = sprintHeld && !sprintExhausted && MoveAmount > 0.1f && stamina > 0f;
+        stamina = Mathf.Clamp(stamina + (IsRunning ? -20f : 10f) * deltaTime, 0f, maxStamina);
+        if (IsRunning && stamina <= 0f) sprintExhausted = true;
     }
 }

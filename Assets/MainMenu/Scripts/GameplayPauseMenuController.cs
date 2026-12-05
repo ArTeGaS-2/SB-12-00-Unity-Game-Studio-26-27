@@ -14,6 +14,7 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
     const string MusicVolumePrefKey = "MenuMusicVolumeV2";
     const string FpsPrefKey = "MenuFpsLimitV1";
     const string FullscreenPrefKey = "MenuFullscreenV1";
+    const float SceneFadeDuration = 0.5f;
 
     static readonly int[] FpsOptions = { 30, 60, 120, 144, -1 };
     static readonly Color Amber = new Color(1f, 0.59f, 0.055f, 1f);
@@ -43,7 +44,8 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
     float musicVolume;
     bool fullscreen;
     InventoryUI inventory;
-    public bool BlocksGameplayInput => paused || leaving;
+    public bool BlocksGameplayInput => entering || paused || leaving;
+    bool entering = true;
     bool paused;
     bool leaving;
 
@@ -64,7 +66,7 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
     void Update()
     {
         AnimatePause();
-        if (leaving || !Input.GetKeyDown(KeyCode.Escape)) return;
+        if (entering || leaving || !Input.GetKeyDown(KeyCode.Escape)) return;
 
         if (!paused && inventory != null && inventory.IsOpen)
             inventory.CloseInventory();
@@ -74,8 +76,15 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
             SetPaused(!paused);
     }
 
+    void Start()
+    {
+        InitializeOperationTimer();
+        StartCoroutine(RevealGameplay());
+    }
+
     void OnDestroy()
     {
+        if (countdownTick != null) Destroy(countdownTick);
         if(paused && !leaving)RestorePausedState();
     }
 
@@ -148,6 +157,8 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
             () => SetPaused(true),
             new Vector2(0f, 1f));
 
+        BuildOperationHud(canvasObject.transform);
+
         pauseOverlay = CreateImage("Pause Overlay", canvasObject.transform, new Color(0f, 0f, 0f, 0.84f)).gameObject;
         Stretch(pauseOverlay.GetComponent<RectTransform>());
 
@@ -187,8 +198,8 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         var fadeImage = CreateImage("Scene Transition", canvasObject.transform, Color.black);
         Stretch(fadeImage.rectTransform);
         transitionFade = fadeImage.gameObject.AddComponent<CanvasGroup>();
-        transitionFade.alpha = 0f;
-        transitionFade.blocksRaycasts = false;
+        transitionFade.alpha = 1f;
+        transitionFade.blocksRaycasts = true;
         fadeImage.raycastTarget = true;
 
         pauseOverlay.SetActive(false);
@@ -240,7 +251,7 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
     void SetPaused(bool value)
     {
-        if (leaving || paused==value) return;
+        if (entering || leaving || paused == value) return;
         if(value)
         {
             if (inventory != null && inventory.IsOpen) inventory.CloseInventory();
@@ -249,6 +260,7 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
             Cursor.lockState=CursorLockMode.None;Cursor.visible=true;
         }
         else RestorePausedState();
+        SetOperationClockPaused(value);
         paused = value;
         if(paused){Time.timeScale=0;AudioListener.pause=true;pauseGroup.alpha=0;pauseShell.localScale=Vector3.one*.975f;}
         pauseOverlay.SetActive(paused);
@@ -363,6 +375,15 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         if (!leaving) StartCoroutine(ExitRoutine());
     }
 
+    IEnumerator RevealGameplay()
+    {
+        yield return null;
+        yield return FadeScene(1f, 0f);
+        operationDeadline = Time.realtimeSinceStartupAsDouble + OperationDurationSeconds;
+        entering = false;
+        transitionFade.blocksRaycasts = false;
+    }
+
     IEnumerator ExitRoutine()
     {
         leaving = true;
@@ -374,15 +395,20 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         PlayerPrefs.Save();
 
         transitionFade.blocksRaycasts = true;
-        float elapsed = 0f;
-        while (elapsed < 0.45f)
+        yield return FadeScene(0f, 1f);
+        SceneManager.LoadScene(MainMenuScene);
+    }
+
+    IEnumerator FadeScene(float from, float to)
+    {
+        double startedAt = Time.unscaledTimeAsDouble;
+        while (Time.unscaledTimeAsDouble - startedAt < SceneFadeDuration)
         {
-            elapsed += Time.unscaledDeltaTime;
-            transitionFade.alpha = Mathf.Clamp01(elapsed / 0.45f);
+            float progress = (float)((Time.unscaledTimeAsDouble - startedAt) / SceneFadeDuration);
+            transitionFade.alpha = Mathf.SmoothStep(from, to, progress);
             yield return null;
         }
-
-        SceneManager.LoadScene(MainMenuScene);
+        transitionFade.alpha = to;
     }
 
     void CreateSettingRow(Transform parent, float y, string labelText, out Text valueText, UnityEngine.Events.UnityAction previous, UnityEngine.Events.UnityAction next)
