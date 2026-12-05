@@ -86,8 +86,14 @@ public sealed class MenuPlaySubmenuController : MonoBehaviour
 
     IEnumerator OpenRequestedSubmenu()
     {
+        transitioning = true;
+        BeginFade(1f);
+        SetSubmenuVisible(true);
         yield return null;
-        OpenSubmenu();
+        fadeRoot.transform.SetAsLastSibling();
+        yield return Fade(1f, 0f, 0.5f);
+        EndFade();
+        transitioning = false;
     }
 
     void OnDestroy()
@@ -143,14 +149,18 @@ public sealed class MenuPlaySubmenuController : MonoBehaviour
         transitioning = true;
         if (UnityEngine.EventSystems.EventSystem.current != null)
             UnityEngine.EventSystems.EventSystem.current.SetSelectedGameObject(null);
-        fadeRoot.SetActive(true);
-        fadeRoot.transform.SetAsLastSibling();
-        fadeCanvas.alpha = 0f;
-        fadeCanvas.blocksRaycasts = true;
-        fadeCanvas.interactable = true;
-
+        BeginFade(0f);
         yield return Fade(0f, 1f, 0.32f);
+        SetSubmenuVisible(open);
+        yield return Fade(1f, 0f, 0.38f);
+        EndFade();
+        transitioning = false;
+        if (!open && UnityEngine.EventSystems.EventSystem.current != null && playButton != null)
+            UnityEngine.EventSystems.EventSystem.current.SetSelectedGameObject(playButton.gameObject);
+    }
 
+    void SetSubmenuVisible(bool open)
+    {
         if (open)
         {
             currentSection = 0;
@@ -171,25 +181,31 @@ public sealed class MenuPlaySubmenuController : MonoBehaviour
             submenuRoot.SetActive(false);
             submenuOpen = false;
         }
+    }
 
-        yield return Fade(1f, 0f, 0.38f);
+    void BeginFade(float alpha)
+    {
+        fadeRoot.SetActive(true);
+        fadeRoot.transform.SetAsLastSibling();
+        fadeCanvas.alpha = alpha;
+        fadeCanvas.blocksRaycasts = true;
+        fadeCanvas.interactable = true;
+    }
+
+    void EndFade()
+    {
         fadeCanvas.blocksRaycasts = false;
         fadeCanvas.interactable = false;
         fadeRoot.SetActive(false);
-        transitioning = false;
-        if (!open && UnityEngine.EventSystems.EventSystem.current != null && playButton != null)
-            UnityEngine.EventSystems.EventSystem.current.SetSelectedGameObject(playButton.gameObject);
     }
 
     IEnumerator Fade(float from, float to, float duration)
     {
-        float elapsed = 0f;
-        while (elapsed < duration)
+        double startedAt = Time.unscaledTimeAsDouble;
+        while (Time.unscaledTimeAsDouble - startedAt < duration)
         {
-            elapsed += Time.unscaledDeltaTime;
-            float t = Mathf.Clamp01(elapsed / duration);
-            t = t * t * (3f - 2f * t);
-            fadeCanvas.alpha = Mathf.Lerp(from, to, t);
+            float progress = (float)((Time.unscaledTimeAsDouble - startedAt) / duration);
+            fadeCanvas.alpha = Mathf.SmoothStep(from, to, progress);
             yield return null;
         }
         fadeCanvas.alpha = to;
@@ -616,11 +632,7 @@ public sealed class MenuPlaySubmenuController : MonoBehaviour
     IEnumerator LaunchGameplayScene()
     {
         transitioning = true;
-        fadeRoot.SetActive(true);
-        fadeRoot.transform.SetAsLastSibling();
-        fadeCanvas.alpha = 0f;
-        fadeCanvas.blocksRaycasts = true;
-        fadeCanvas.interactable = true;
+        BeginFade(0f);
         yield return Fade(0f, 1f, 0.5f);
         Time.timeScale = 1f;
         SceneManager.LoadScene(GameplaySceneName);
