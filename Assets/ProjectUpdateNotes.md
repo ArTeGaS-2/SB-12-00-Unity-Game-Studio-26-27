@@ -5,6 +5,7 @@ Source: local Unity project `60 seconds before the end`.
 ## Changes
 
 - Added player models and the `Player FAT` prefab.
+- Added `Player girl1` and `Player girl2` prefabs with their Unity `.meta` files.
 - Updated player animation, movement, and top-down camera scripts.
 - Updated the `MainMap` scene and added `SampleScene`.
 - Added TextMesh Pro resources, including fonts, shaders, and materials.
