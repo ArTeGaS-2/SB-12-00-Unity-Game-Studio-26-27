@@ -114405,6 +114405,7 @@ GameObject:
   - component: {fileID: 543450653668414255}
   - component: {fileID: 3469287837517683850}
   - component: {fileID: 1711813855602272320}
+  - component: {fileID: 3469287837517683851}
   m_Layer: 0
   m_Name: P19_Stairs_5Steps
   m_TagString: Untagged
@@ -136964,6 +136965,28 @@ MeshFilter:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 919132149195229589}
+  m_Mesh: {fileID: 4659120274311663320, guid: a40854a1e9819f74bb4d2c1770f1a043, type: 3}
+--- !u!64 &3469287837517683851
+MeshCollider:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 919132149195229589}
+  m_Material: {fileID: 0}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_LayerOverridePriority: 0
+  m_IsTrigger: 0
+  m_ProvidesContacts: 0
+  m_Enabled: 1
+  serializedVersion: 5
+  m_Convex: 0
+  m_CookingOptions: 30
   m_Mesh: {fileID: 4659120274311663320, guid: a40854a1e9819f74bb4d2c1770f1a043, type: 3}
 --- !u!33 &3469287837536365366
 MeshFilter:
