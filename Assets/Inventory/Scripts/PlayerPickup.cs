@@ -10,13 +10,23 @@ public sealed class PlayerPickup : MonoBehaviour
 
     private Collider[] nearby = new Collider[16];
 
+    private Animator animator;
+
+    private void Awake()
+    {
+        animator = GetComponentInChildren<Animator>();
+    }
+
     private void LateUpdate()
     {
         if (inventory == null) return;
         WorldPickup target = inventory.GameplayInputBlocked ? null : FindPickup();
         if (target != null && Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame &&
             target.TryCollect(inventory))
+        {
+            animator?.SetTrigger("Grab");
             target = null;
+        }
 
         inventory.ShowAimedPickup(target);
     }
