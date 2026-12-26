@@ -126,6 +126,10 @@ public class MainMapTests
         yield return Hold(36);
         Assert.IsTrue(body.isGrounded);
         Assert.Less(player.position.y, from.y - 0.6f, "Step down from foundation");
+        yield return Hold(52, Key.S);
+        yield return Hold(10);
+        Assert.IsTrue(body.isGrounded);
+        Assert.Less(Vector3.Distance(player.position, from), 0.22f, "Return from the path up the stairs");
     }
 
     [UnityTest]
