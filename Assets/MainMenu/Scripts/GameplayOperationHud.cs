@@ -1,11 +1,14 @@
 using System;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 public sealed partial class GameplayPauseMenuController
 {
     const int OperationDurationSeconds = 67;
     const int CriticalTimeSeconds = 10;
+    const float ShelterReach = 2.2f;
+    const float ShelterGroundTolerance = 0.6f;
 
     // Segment order: top, upper right, lower right, bottom, lower left, upper left, middle.
     static readonly byte[] DigitMasks =
@@ -18,7 +21,16 @@ public sealed partial class GameplayPauseMenuController
     static readonly Color ActiveSegment = new Color(1f, 0.52f, 0.09f, 1f);
     static readonly Color AlarmSegment = new Color(1f, 0.27f, 0.12f, 1f);
 
+    [SerializeField] Transform shelterEntrance;
     Movement operationPlayer;
+    PlayerPickup operationPickup;
+    CharacterController operationBody;
+    Transform operationView;
+    GameObject shelterPanel;
+    Text shelterLabel;
+    Text shelterArrow;
+    int displayedShelterDistance = -1;
+    bool displayedShelterPrompt;
     Image[] secondsTens;
     Image[] secondsOnes;
     Text secondsUnit;
@@ -26,6 +38,9 @@ public sealed partial class GameplayPauseMenuController
     Text staminaPercent;
     AudioSource countdownAudio;
     AudioClip countdownTick;
+    OperationAudio operationAudio;
+    Image displayGlass;
+    float warningPulse;
     double operationDeadline;
     double? operationPausedAt;
     int displayedSeconds = -1;
@@ -34,6 +49,12 @@ public sealed partial class GameplayPauseMenuController
     void InitializeOperationTimer()
     {
         if (operationPlayer == null) return;
+        operationAudio = new OperationAudio(operationPlayer);
+        if (inventory != null)
+        {
+            inventory.BackpackChanged += operationAudio.Backpack;
+            inventory.ItemAdded += operationAudio.Collect;
+        }
         countdownTick = CreateCountdownTick();
         countdownAudio = gameObject.AddComponent<AudioSource>();
         countdownAudio.clip = countdownTick;
@@ -46,19 +67,31 @@ public sealed partial class GameplayPauseMenuController
 
     void LateUpdate()
     {
-        if (operationPlayer == null || leaving) return;
-        if (!entering && !operationPausedAt.HasValue && displayedSeconds > 0)
-        {
-            double secondsLeft = operationDeadline - Time.realtimeSinceStartupAsDouble;
-            int remaining = Mathf.Clamp((int)Math.Ceiling(secondsLeft), 0, OperationDurationSeconds);
-            if (remaining != displayedSeconds)
-            {
-                ShowOperationSeconds(remaining);
-                countdownAudio.pitch = remaining == 0 ? 0.68f : remaining <= CriticalTimeSeconds ? 1.3f : 1f;
-                countdownAudio.Play();
-            }
-        }
+        if (operationPlayer == null || BlocksGameplayInput) return;
         UpdateStaminaGauge();
+        operationAudio.Tick();
+        if (warningPulse > 0f)
+        {
+            warningPulse = Mathf.MoveTowards(warningPulse, 0f, Time.deltaTime * 3f);
+            displayGlass.color = Color.Lerp(DisplayGlass, new Color(.25f, .045f, .018f, .98f),
+                warningPulse * warningPulse);
+        }
+    }
+
+    void UpdateOperationCountdown()
+    {
+        if (operationPlayer == null || BlocksGameplayInput) return;
+
+        double secondsLeft = operationDeadline - Time.realtimeSinceStartupAsDouble;
+        int remaining = Mathf.Clamp((int)Math.Ceiling(secondsLeft), 0, OperationDurationSeconds);
+        if (remaining == displayedSeconds) return;
+
+        ShowOperationSeconds(remaining);
+        if (remaining > 0 && remaining <= CriticalTimeSeconds) warningPulse = 1f;
+        if (remaining == 0) EndOperation(sheltered: false);
+        countdownAudio.ignoreListenerPause = remaining == 0;
+        countdownAudio.pitch = remaining == 0 ? 0.68f : remaining <= CriticalTimeSeconds ? 1.3f : 1f;
+        countdownAudio.Play();
     }
 
     void SetOperationClockPaused(bool value)
@@ -100,6 +133,7 @@ public sealed partial class GameplayPauseMenuController
     {
         operationPlayer = GetComponentInChildren<Movement>();
         if (operationPlayer == null) return;
+        operationPickup = operationPlayer.GetComponent<PlayerPickup>();
 
         Vector2 topCenter = new Vector2(0.5f, 1f);
         var display = CreateHudPanel("Operation Countdown", canvas, topCenter, new Vector2(292f, 132f), new Vector2(0f, -26f));
@@ -108,6 +142,7 @@ public sealed partial class GameplayPauseMenuController
         alarm.fontStyle = FontStyle.Bold;
 
         var screen = CreateHudImage("Display Glass", display, DisplayGlass);
+        displayGlass = screen;
         Place(screen.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(248f, 79f), new Vector2(0f, -13f));
         var divider = CreateHudImage("Bezel Line", screen.transform, Rust);
         Place(divider.rectTransform, new Vector2(0.5f, 1f), new Vector2(248f, 2f), Vector2.zero, new Vector2(0.5f, 1f));
@@ -116,6 +151,8 @@ public sealed partial class GameplayPauseMenuController
         secondsUnit = CreateText("Seconds Unit", screen.transform, L("СЕК", "СЕК", "SEC"), 21, ActiveSegment);
         Place(secondsUnit.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(68f, 44f), new Vector2(65f, -5f));
         secondsUnit.fontStyle = FontStyle.Bold;
+
+        if (shelterEntrance != null) BuildShelterObjective(canvas, topCenter);
 
         var stamina = CreateHudPanel("Stamina Gauge", canvas, Vector2.zero, new Vector2(290f, 84f), new Vector2(30f, 30f));
         var label = CreateText("Stamina Label", stamina, "STAMINA", 20, HotAmber);
@@ -130,6 +167,54 @@ public sealed partial class GameplayPauseMenuController
         Place(track.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(254f, 16f), new Vector2(0f, -13f));
         staminaFill = CreateHudImage("Stamina Fill", track.transform, ActiveSegment);
         Stretch(staminaFill.rectTransform);
+    }
+
+    void BuildShelterObjective(Transform canvas, Vector2 topCenter)
+    {
+        operationBody = operationPlayer.GetComponent<CharacterController>();
+        var camera = operationPlayer.GetComponentInChildren<Camera>();
+        if (camera != null) operationView = camera.transform;
+
+        var panel = CreateHudPanel("Shelter Objective", canvas, topCenter, new Vector2(370f, 54f), new Vector2(0f, -167f));
+        shelterPanel = panel.parent.gameObject;
+        shelterArrow = CreateText("Shelter Direction", panel, "↑", 28, HotAmber);
+        Place(shelterArrow.rectTransform, new Vector2(0f, 0.5f), new Vector2(44f, 44f), new Vector2(25f, 0f));
+        shelterLabel = CreateText("Shelter Prompt", panel, L("УКРЫТИЕ", "УКРИТТЯ", "SHELTER"), 20, HotAmber);
+        Place(shelterLabel.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(302f, 44f), new Vector2(14f, 0f));
+        shelterLabel.fontStyle = FontStyle.Bold;
+    }
+
+    void UpdateShelterObjective()
+    {
+        if (shelterPanel == null || BlocksGameplayInput) return;
+
+        Vector3 direction = shelterEntrance.position - operationPlayer.transform.position;
+        direction.y = 0f;
+        float distance = direction.magnitude;
+        bool atEntrance = distance <= ShelterReach &&
+            Mathf.Abs(operationBody.bounds.min.y - shelterEntrance.position.y) <= ShelterGroundTolerance;
+        bool canEnter = atEntrance && (inventory == null || !inventory.IsOpen);
+
+        int meters = Mathf.CeilToInt(distance);
+        if (meters != displayedShelterDistance || canEnter != displayedShelterPrompt)
+        {
+            displayedShelterDistance = meters;
+            displayedShelterPrompt = canEnter;
+            shelterLabel.text = canEnter
+                ? L("F · ВОЙТИ В УКРЫТИЕ", "F · УВІЙТИ В УКРИТТЯ", "F · ENTER SHELTER")
+                : string.Format(L("УКРЫТИЕ · {0} М", "УКРИТТЯ · {0} М", "SHELTER · {0} M"), meters);
+            shelterArrow.enabled = !canEnter;
+        }
+
+        if (!canEnter && operationView != null)
+        {
+            float right = Vector3.Dot(direction, Vector3.ProjectOnPlane(operationView.right, Vector3.up).normalized);
+            float up = Vector3.Dot(direction, Vector3.ProjectOnPlane(operationView.up, Vector3.up).normalized);
+            shelterArrow.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -Mathf.Atan2(right, up) * Mathf.Rad2Deg);
+        }
+
+        if (canEnter && Keyboard.current?.fKey.wasPressedThisFrame == true)
+            EndOperation(sheltered: true);
     }
 
     RectTransform CreateHudPanel(string name, Transform canvas, Vector2 anchor, Vector2 size, Vector2 position)

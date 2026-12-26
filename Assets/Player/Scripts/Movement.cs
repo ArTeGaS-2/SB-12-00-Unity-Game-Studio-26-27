@@ -8,6 +8,11 @@ using UnityEngine;
 [RequireComponent(typeof(CharacterController))]
 public class Movement : MonoBehaviour
 {
+    // The current grab clip and its two blends take less than one second.
+    private const double GrabLockTimeout = 1.25;
+    private static readonly int GrabStateHash = Animator.StringToHash("Base Layer.grab");
+    private static readonly int GrabTriggerHash = Animator.StringToHash("Grab");
+
     // Optional UI and gameplay references. The camera is found automatically if left unassigned.
     [SerializeField] private TextMeshProUGUI txtObj;
     [SerializeField] private InventoryUI inventory;
@@ -27,10 +32,12 @@ public class Movement : MonoBehaviour
     private Animator animator;
     private bool grabAnimationLocked;
     private bool grabAnimationWasActive;
-    private static readonly int GrabStateHash = Animator.StringToHash("grab");
+    private double grabLockDeadline;
 
     public bool IsRunning { get; private set; }
     public float MoveAmount { get; private set; }
+    internal bool IsGrabbing => grabAnimationLocked;
+    internal bool GameplayInputBlocked => Time.timeScale == 0f || (inventory != null && inventory.GameplayInputBlocked);
 
     private void Start()
     {
@@ -53,13 +60,16 @@ public class Movement : MonoBehaviour
         Move(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"), Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift));
     }
 
-    public void LockForGrabAnimation()
+    internal void PlayGrabAnimation()
     {
-        if (animator == null || animator.runtimeAnimatorController == null || !animator.HasState(0, GrabStateHash))
+        if (animator == null || !animator.isActiveAndEnabled ||
+            animator.runtimeAnimatorController == null || !animator.HasState(0, GrabStateHash))
             return;
 
+        animator.SetTrigger(GrabTriggerHash);
         grabAnimationLocked = true;
         grabAnimationWasActive = false;
+        grabLockDeadline = Time.timeAsDouble + GrabLockTimeout;
     }
 
     private void UpdateGrabAnimationLock()
@@ -67,15 +77,23 @@ public class Movement : MonoBehaviour
         if (!grabAnimationLocked)
             return;
 
-        if (animator == null || !animator.isActiveAndEnabled)
+        if (animator == null || !animator.isActiveAndEnabled || animator.runtimeAnimatorController == null)
         {
             grabAnimationLocked = false;
             return;
         }
 
-        bool currentIsGrab = animator.GetCurrentAnimatorStateInfo(0).shortNameHash == GrabStateHash;
+        if (Time.timeAsDouble >= grabLockDeadline)
+        {
+            // The trigger can go unconsumed when the animator stops evaluating.
+            animator.ResetTrigger(GrabTriggerHash);
+            grabAnimationLocked = false;
+            return;
+        }
+
+        bool currentIsGrab = animator.GetCurrentAnimatorStateInfo(0).fullPathHash == GrabStateHash;
         bool nextIsGrab = animator.IsInTransition(0) &&
-                          animator.GetNextAnimatorStateInfo(0).shortNameHash == GrabStateHash;
+                          animator.GetNextAnimatorStateInfo(0).fullPathHash == GrabStateHash;
         if (currentIsGrab || nextIsGrab)
             grabAnimationWasActive = true;
         else if (grabAnimationWasActive)
@@ -84,11 +102,13 @@ public class Movement : MonoBehaviour
 
     private void Move(float horizontal, float vertical, bool sprintHeld)
     {
-        // Stop gameplay movement while paused or while the inventory blocks input.
-        if (grabAnimationLocked || Time.timeScale == 0f || (inventory != null && inventory.GameplayInputBlocked))
+        // A grab or the backpack blocks input, but the world is still simulating.
+        if (grabAnimationLocked || GameplayInputBlocked)
         {
             MoveAmount = 0f;
             IsRunning = false;
+            if (Time.timeScale > 0f && (inventory == null || !inventory.MenuInputBlocked))
+                MoveWithGravity(Vector3.zero);
             return;
         }
 
@@ -114,25 +134,29 @@ public class Movement : MonoBehaviour
             transform.rotation = Quaternion.RotateTowards(
                 transform.rotation, targetRotation, turnSpeed * Time.deltaTime);
         }
-        // Drain stamina while sprinting; recover it while walking or standing still.
-        UpdateStamina(sprintHeld, Time.deltaTime);
+        if (!sprintHeld) sprintExhausted = false;
+        bool wantsSprint = sprintHeld && !sprintExhausted && MoveAmount > 0.1f && stamina > 0f;
+        float speed = wantsSprint ? walkSpeed * runMultiplier : walkSpeed;
+        MoveWithGravity(move * speed);
 
-        float speed = IsRunning ? walkSpeed * runMultiplier : walkSpeed;
-        if (controller.isGrounded && verticalSpeed < 0f)
-            verticalSpeed = -2f;
-        verticalSpeed += Physics.gravity.y * Time.deltaTime;
-        controller.Move((move * speed + Vector3.up * verticalSpeed) * Time.deltaTime);
+        // Ignore gravity and tiny collision corrections when the capsule is pushing against a wall.
+        Vector3 actual = controller.velocity;
+        actual.y = 0f;
+        if (actual.sqrMagnitude < 0.01f) MoveAmount = 0f;
+        IsRunning = wantsSprint && MoveAmount > 0f;
+        stamina = Mathf.Clamp(stamina + (IsRunning ? -20f : 10f) * Time.deltaTime, 0f, maxStamina);
+        if (IsRunning && stamina <= 0f) sprintExhausted = true;
 
         // Update the optional debug/status label.
         if (txtObj != null)
             txtObj.text = $"is Running? = {IsRunning}, Stamina = {stamina}";
     }
 
-    private void UpdateStamina(bool sprintHeld, float deltaTime)
+    private void MoveWithGravity(Vector3 horizontalVelocity)
     {
-        if (!sprintHeld) sprintExhausted = false;
-        IsRunning = sprintHeld && !sprintExhausted && MoveAmount > 0.1f && stamina > 0f;
-        stamina = Mathf.Clamp(stamina + (IsRunning ? -20f : 10f) * deltaTime, 0f, maxStamina);
-        if (IsRunning && stamina <= 0f) sprintExhausted = true;
+        if (controller.isGrounded && verticalSpeed < 0f)
+            verticalSpeed = -2f;
+        verticalSpeed += Physics.gravity.y * Time.deltaTime;
+        controller.Move((horizontalVelocity + Vector3.up * verticalSpeed) * Time.deltaTime);
     }
 }

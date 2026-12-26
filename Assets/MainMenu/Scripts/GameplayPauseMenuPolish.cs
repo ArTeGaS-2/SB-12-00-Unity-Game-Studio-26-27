@@ -28,7 +28,7 @@ public sealed partial class GameplayPauseMenuController
 
     void AnimatePause()
     {
-        if(!paused || pauseGroup == null) return;
+        if ((!paused && !operationEnded) || pauseGroup == null) return;
         float blend = 1f - Mathf.Exp(-16f * Time.unscaledDeltaTime);
         pauseGroup.alpha = Mathf.Lerp(pauseGroup.alpha, 1f, blend);
         pauseShell.localScale = Vector3.Lerp(pauseShell.localScale, Vector3.one, blend);

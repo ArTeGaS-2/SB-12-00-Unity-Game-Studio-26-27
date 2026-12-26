@@ -19,6 +19,15 @@ public sealed class WorldPickup : MonoBehaviour
     public string Action => action;
     public string Nutrition => nutrition;
 
+    internal Collider PickupSupport { get; private set; }
+
+    internal void InitializeSupply(string supplyName, Sprite supplyIcon, Collider support)
+    {
+        displayName = supplyName;
+        icon = supplyIcon;
+        PickupSupport = support;
+    }
+
     public bool TryCollect(InventoryUI inventory)
     {
         if (collected || inventory == null || icon == null || !inventory.TryAddItem(icon, DisplayName, description, effect, action, nutrition))
