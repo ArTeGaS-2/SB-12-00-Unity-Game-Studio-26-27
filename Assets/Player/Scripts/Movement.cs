@@ -24,6 +24,10 @@ public class Movement : MonoBehaviour
     private CharacterController controller;
     private float verticalSpeed;
     private bool sprintExhausted;
+    private Animator animator;
+    private bool grabAnimationLocked;
+    private bool grabAnimationWasActive;
+    private static readonly int GrabStateHash = Animator.StringToHash("grab");
 
     public bool IsRunning { get; private set; }
     public float MoveAmount { get; private set; }
@@ -32,6 +36,7 @@ public class Movement : MonoBehaviour
     {
         // Cache the controller and find the camera used to orient movement input.
         controller = GetComponent<CharacterController>();
+        animator = GetComponentInChildren<Animator>();
         if (movementCamera == null)
         {
             Camera childCamera = GetComponentInChildren<Camera>();
@@ -44,13 +49,43 @@ public class Movement : MonoBehaviour
 
     private void Update()
     {
+        UpdateGrabAnimationLock();
         Move(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"), Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift));
+    }
+
+    public void LockForGrabAnimation()
+    {
+        if (animator == null || animator.runtimeAnimatorController == null || !animator.HasState(0, GrabStateHash))
+            return;
+
+        grabAnimationLocked = true;
+        grabAnimationWasActive = false;
+    }
+
+    private void UpdateGrabAnimationLock()
+    {
+        if (!grabAnimationLocked)
+            return;
+
+        if (animator == null || !animator.isActiveAndEnabled)
+        {
+            grabAnimationLocked = false;
+            return;
+        }
+
+        bool currentIsGrab = animator.GetCurrentAnimatorStateInfo(0).shortNameHash == GrabStateHash;
+        bool nextIsGrab = animator.IsInTransition(0) &&
+                          animator.GetNextAnimatorStateInfo(0).shortNameHash == GrabStateHash;
+        if (currentIsGrab || nextIsGrab)
+            grabAnimationWasActive = true;
+        else if (grabAnimationWasActive)
+            grabAnimationLocked = false;
     }
 
     private void Move(float horizontal, float vertical, bool sprintHeld)
     {
         // Stop gameplay movement while paused or while the inventory blocks input.
-        if (Time.timeScale == 0f || (inventory != null && inventory.GameplayInputBlocked))
+        if (grabAnimationLocked || Time.timeScale == 0f || (inventory != null && inventory.GameplayInputBlocked))
         {
             MoveAmount = 0f;
             IsRunning = false;
