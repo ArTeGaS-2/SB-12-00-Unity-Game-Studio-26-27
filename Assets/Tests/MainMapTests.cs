@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
 using UnityEngine.SceneManagement;
@@ -20,6 +21,7 @@ public class MainMapTests
     float previousStep;
     InputSettings.EditorInputBehaviorInPlayMode inputMode;
     System.Action<float, float, bool> move;
+    System.Action updateGrabLock;
     System.Action<System.Func<KeyCode, bool>> updateView;
 
     static T Bind<T>(MonoBehaviour component, string method) where T : System.Delegate
@@ -44,6 +46,9 @@ public class MainMapTests
         animator = player.GetComponentInChildren<Animator>();
         view = player.GetComponentInChildren<Camera>();
         Assert.That(Camera.main, Is.EqualTo(view));
+        Assert.AreEqual(1, Camera.allCamerasCount, "MainMap renders from one camera");
+        Assert.AreEqual(1, Object.FindObjectsByType<AudioListener>(FindObjectsSortMode.None)
+            .Count(listener => listener.isActiveAndEnabled), "MainMap has one active audio listener");
         var spawn = new SerializedObject(player.GetComponent("RandomRoomSpawn")).FindProperty("roomStarts");
         starts = Enumerable.Range(0, spawn.arraySize)
             .Select(i => (Transform)spawn.GetArrayElementAtIndex(i).objectReferenceValue).ToArray();
@@ -55,7 +60,9 @@ public class MainMapTests
         for (int frame = 0; frame < 60 && Blocked(); frame++)
             yield return null;
         Assert.IsFalse(Blocked(), "MainMap input after fade");
-        move = Bind<System.Action<float, float, bool>>((MonoBehaviour)player.GetComponent("Movement"), "Move");
+        var movement = (MonoBehaviour)player.GetComponent("Movement");
+        move = Bind<System.Action<float, float, bool>>(movement, "Move");
+        updateGrabLock = Bind<System.Action>(movement, "UpdateGrabAnimationLock");
         updateView = Bind<System.Action<System.Func<KeyCode, bool>>>((MonoBehaviour)view.GetComponent("TopDownCamera"), "UpdateView");
     }
 
@@ -75,6 +82,7 @@ public class MainMapTests
         float z = (keys.Contains(Key.W) ? 1 : 0) - (keys.Contains(Key.S) ? 1 : 0);
         for (int i = 0; i < frames; i++)
         {
+            updateGrabLock();
             move(x, z, keys.Contains(Key.LeftShift));
             updateView(code => i == 0 && keys.Any(k => k.ToString() == code.ToString()));
             yield return null;
@@ -169,30 +177,173 @@ public class MainMapTests
         var inventory = (MonoBehaviour)new SerializedObject(movement).FindProperty("inventory").objectReferenceValue;
         inventory.SendMessage("ToggleInventory");
         from = player.position;
-        yield return Hold(12, Key.W);
+        yield return Hold(12, Key.W, Key.Q);
         Assert.Less(Vector3.Distance(player.position, from), 0.01f, "Inventory");
+        Assert.Less(Quaternion.Angle(view.transform.rotation, original), 1f, "Inventory blocks Q");
         inventory.SendMessage("CloseInventory");
         Time.timeScale = 0;
-        yield return Hold(8, Key.W);
+        yield return Hold(8, Key.W, Key.Q);
         Assert.Less(Vector3.Distance(player.position, from), 0.01f, "Pause");
         Time.timeScale = 1;
         yield return Hold(20);
-        Assert.Less(Quaternion.Angle(view.transform.rotation, original), 1);
+        Assert.Less(Quaternion.Angle(view.transform.rotation, original), 1f, "Paused Q is not queued");
+    }
+
+    [UnityTest]
+    public IEnumerator OperationSoundsFollowMovementAndBackpack()
+    {
+        var clips = Resources.LoadAll<AudioClip>("OperationAudio");
+        foreach (string name in new[] { "Wood1", "Wood2", "Wood3", "Tile1", "Tile2", "Tile3",
+            "Street1", "Street2", "Street3", "Fabric", "Air", "Siren", "Stow", "PackOpen", "PackClose", "Hatch", "Impact" })
+        {
+            var clip = clips.Single(c => c.name == name);
+            Assert.AreEqual(AudioDataLoadState.Loaded, clip.loadState, name);
+        }
+        var sources = player.GetComponents<AudioSource>();
+        var air = sources.Single(s => s.clip != null && s.clip.name == "Air");
+        Assert.IsTrue(air.loop && air.isPlaying);
+        Assert.IsTrue(sources.Any(s => s.clip != null && s.clip.name == "Siren" && s.isPlaying));
+        foreach (var room in starts)
+        {
+            Place(room.position + Vector3.up * .5f, Quaternion.identity);
+            yield return Hold(20);
+            Assert.That(air.volume, Is.InRange(.001f, .05f), room.name + " should sound indoors");
+        }
+        Place(starts.Single(t => t.name == "Living Room").position + Vector3.up * .5f, Quaternion.identity);
+        yield return Hold(20);
+        float indoors = air.volume;
+        Assert.IsFalse(sources.Any(s => s.clip == null && s.isPlaying), "No footsteps at rest");
+        bool heardStep = false;
+        for (int frame = 0; frame < 18; frame++)
+        {
+            yield return Hold(1, Key.W);
+            heardStep |= sources.Any(s => s.clip == null && s.isPlaying);
+        }
+        Assert.IsTrue(heardStep, "Footfalls during walk");
+        var inventory = (Component)new SerializedObject(player.GetComponent("Movement"))
+            .FindProperty("inventory").objectReferenceValue;
+        inventory.SendMessage("ToggleInventory");
+        Assert.IsTrue(sources.Any(s => s.clip != null && s.clip.name == "PackOpen" && s.isPlaying));
+        yield return Hold(30, Key.W);
+        yield return new WaitForSecondsRealtime(.4f);
+        Assert.IsFalse(sources.Any(s => s.clip == null && s.isPlaying), "No continued walking in backpack");
+        inventory.SendMessage("CloseInventory");
+        Assert.IsTrue(sources.Any(s => s.clip != null && s.clip.name == "PackClose" && s.isPlaying));
+
+        Place(new Vector3(-10f, 1.1f, 42f), Quaternion.identity);
+        yield return Hold(20);
+        yield return Hold(45, Key.W);
+        Assert.Greater(air.volume, indoors + .025f, "Outdoor wind rises after leaving the house");
+        var aisle = GameObject.Find("Empty_Store_01").transform.position + Vector3.right * 1.15f;
+        aisle.y = 1.1f;
+        Place(aisle, Quaternion.identity);
+        yield return Hold(20);
+        yield return Hold(45, Key.W);
+        Assert.Less(air.volume, indoors + .03f, "Store walls muffle wind");
+    }
+
+    [UnityTest]
+    public IEnumerator SprintAgainstWallStopsDrainingStamina()
+    {
+        Place(starts.Single(t => t.name == "Living Room").position + Vector3.up * .5f, Quaternion.identity);
+        yield return Hold(20);
+        var wall = new GameObject("Sprint test wall", typeof(BoxCollider));
+        try
+        {
+            Vector3 forward = Vector3.ProjectOnPlane(view.transform.up, Vector3.up).normalized;
+            wall.transform.SetPositionAndRotation(player.position + forward * (body.radius * player.lossyScale.x + .5f),
+                Quaternion.LookRotation(forward));
+            wall.GetComponent<BoxCollider>().size = new Vector3(5, 5, .5f);
+            Physics.SyncTransforms();
+            yield return Hold(8, Key.W, Key.LeftShift);
+            var movement = player.GetComponent("Movement");
+            var stamina = movement.GetType().GetField("stamina");
+            float before = (float)stamina.GetValue(movement);
+            Vector3 stopped = player.position;
+            yield return Hold(15, Key.W, Key.LeftShift);
+            Assert.Less(Vector3.Distance(stopped, player.position), .02f);
+            Assert.GreaterOrEqual((float)stamina.GetValue(movement), before, "No sprint cost while blocked");
+            Assert.IsFalse((bool)movement.GetType().GetProperty("IsRunning").GetValue(movement));
+        }
+        finally
+        {
+            Object.Destroy(wall);
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator BackpackBlocksWalkingButAllowsLanding()
+    {
+        yield return Hold(25);
+        Vector3 floor = player.position;
+        var inventory = (Component)new SerializedObject(player.GetComponent("Movement")).FindProperty("inventory").objectReferenceValue;
+        Place(floor + Vector3.up * .45f, player.rotation);
+        inventory.SendMessage("ToggleInventory");
+        yield return Hold(28, Key.W, Key.LeftShift);
+        Assert.IsTrue(body.isGrounded, "Opening the backpack cannot suspend a fall");
+        Assert.Less(Vector3.Distance(player.position, floor), .07f);
+    }
+
+    [UnityTest]
+    public IEnumerator PauseCancelsHotbarDragWithoutLosingItem()
+    {
+        var inventory = (Component)new SerializedObject(player.GetComponent("Movement"))
+            .FindProperty("inventory").objectReferenceValue;
+        var control = player.GetComponentsInParent<MonoBehaviour>()
+            .Single(c => c.GetType().Name == "GameplayPauseMenuController");
+        var slot = inventory.transform.Find("InventoryBar/Slot1");
+        var icon = slot.Find("ItemIcon").gameObject;
+        var pointer = new PointerEventData(EventSystem.current) { pointerDrag = icon };
+        int before = ItemCount(inventory);
+        ExecuteEvents.Execute(icon, pointer, ExecuteEvents.beginDragHandler);
+        Assert.IsFalse(icon.GetComponent<CanvasGroup>().blocksRaycasts);
+        var add = inventory.GetType().GetMethod("TryAddItem", new[] { typeof(Sprite) });
+        Assert.IsTrue((bool)add.Invoke(inventory, new object[] { icon.GetComponent<UnityEngine.UI.Image>().sprite }));
+        control.SendMessage("SetPaused", true);
+        yield return null;
+        Assert.AreSame(slot, icon.transform.parent, "Pausing returns the dragged icon to its slot");
+        Assert.AreEqual(1, slot.Cast<Transform>().Count(t => t.name == "ItemIcon"), "No duplicated icon on pickup");
+        Assert.IsTrue(icon.GetComponent<CanvasGroup>().blocksRaycasts);
+        control.SendMessage("SetPaused", false);
+        pointer.position = new Vector2(12, 12);
+        ExecuteEvents.Execute(icon, pointer, ExecuteEvents.dragHandler);
+        ExecuteEvents.Execute(icon, pointer, ExecuteEvents.endDragHandler);
+        Assert.Less(icon.transform.localPosition.magnitude, .01f, "Stale pointer events cannot move a cancelled item");
+        Assert.AreEqual(before + 1, ItemCount(inventory));
+    }
+
+    [UnityTest]
+    public IEnumerator RoofStartsHiddenAndDoesNotFlickerAtTheDoor()
+    {
+        var roofController = Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None)
+            .Single(component => component.GetType().Name == "HouseRoof");
+        var roof = (GameObject)new SerializedObject(roofController).FindProperty("roof").objectReferenceValue;
+        var door = GameObject.Find("Wall_Doorway_300").transform.position;
+        Assert.IsFalse(roof.activeSelf, "The roof is hidden from the starting room");
+
+        Place(door + new Vector3(0f, 1.65f, -0.5f), Quaternion.identity);
+        yield return Hold(5);
+        Place(door + new Vector3(0f, 1.65f, 0.1f), Quaternion.identity);
+        yield return Hold(42);
+        Assert.IsFalse(roof.activeSelf, "Small moves at the doorway do not raise the roof");
+
+        Place(door + new Vector3(0f, 1.65f, 3f), Quaternion.identity);
+        yield return Hold(44);
+        Assert.IsTrue(roof.activeSelf, "The roof reappears outside");
+
+        Place(door + new Vector3(0f, 1.65f, -1.5f), Quaternion.identity);
+        yield return Hold(44);
+        Assert.IsFalse(roof.activeSelf, "The roof disappears on re-entry");
     }
 
     [UnityTest]
     public IEnumerator FCollectsWithoutTurning()
     {
-        // Підносимо один із реальних предметів мапи до гравця.
         Place(starts.Single(t => t.name == "Living Room").position + Vector3.up * .5f, Quaternion.identity);
         yield return Hold(20);
         var pickup = player.GetComponent("PlayerPickup");
         var inventory = new SerializedObject(pickup).FindProperty("inventory").objectReferenceValue;
-        var item = Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None)
-            .First(c => c && c.GetType().Name == "WorldPickup");
-        var bounds = item.GetComponentInChildren<Collider>().bounds;
-        item.transform.position += player.position + player.forward * 1.5f - bounds.center;
-        Physics.SyncTransforms();
+        var item = PlacePickupInFront();
         Quaternion rotation = view.transform.rotation;
         int before = ItemCount(inventory);
         PressPickupKey(pickup, Key.E);
@@ -201,10 +352,194 @@ public class MainMapTests
         Assert.That(Quaternion.Angle(view.transform.rotation, rotation), Is.EqualTo(90).Within(0.1f));
         rotation = view.transform.rotation;
         PressPickupKey(pickup, Key.F);
-        yield return Hold(12, Key.F);
+        yield return Hold(12, Key.W);
         Assert.IsTrue(item == null);
         Assert.AreEqual(before + 1, ItemCount(inventory));
         Assert.Less(Quaternion.Angle(view.transform.rotation, rotation), 0.1f);
+        Assert.IsTrue(animator.GetCurrentAnimatorStateInfo(0).IsName("Base Layer.grab") ||
+            (animator.IsInTransition(0) && animator.GetNextAnimatorStateInfo(0).IsName("Base Layer.grab")),
+            "F plays the grab animation");
+    }
+
+    [UnityTest]
+    public IEnumerator StoreShelfAllowsPickupWithoutIgnoringOtherObstacles()
+    {
+        var spawner = GameObject.Find("ItemSpawner").GetComponent("ItemSpawner");
+        var slots = new SerializedObject(spawner).FindProperty("storeSupplies");
+        Assert.AreEqual(6, slots.arraySize);
+        for (int index = 0; index < slots.arraySize; index++)
+        {
+            var slot = slots.GetArrayElementAtIndex(index);
+            var stock = (GameObject)slot.FindPropertyRelative("model").objectReferenceValue;
+            Assert.IsNotNull(slot.FindPropertyRelative("support").objectReferenceValue);
+            Assert.IsNotNull(stock.GetComponent("WorldPickup"), stock.name);
+            Assert.IsTrue(stock.GetComponent<BoxCollider>().isTrigger, stock.name);
+        }
+
+        var marker = GameObject.Find("Empty_Store_01").transform;
+        var item = marker.GetChild(0).GetComponent("WorldPickup");
+        var pickup = player.GetComponent("PlayerPickup");
+        var inventory = new SerializedObject(pickup).FindProperty("inventory").objectReferenceValue;
+        int priorItemCount = ItemCount(inventory);
+        Vector3 center = item.GetComponent<BoxCollider>().bounds.center;
+        Vector3 foot = marker.position + Vector3.right * 1.15f;
+        foot.y = -0.56f;
+        float pivotHeight = (body.height * .5f - body.center.y) * player.lossyScale.y;
+        Place(foot + Vector3.up * pivotHeight,
+            Quaternion.LookRotation(Vector3.ProjectOnPlane(center - foot, Vector3.up)));
+        yield return Hold(12);
+        Assert.IsTrue(body.isGrounded, "The aisle beside the shelf is walkable");
+
+        var obstacle = new GameObject("Pickup visibility test obstacle", typeof(BoxCollider));
+        try
+        {
+            obstacle.transform.position = Vector3.Lerp(player.position + Vector3.up * .75f, center, .9f);
+            obstacle.GetComponent<BoxCollider>().size = new Vector3(.12f, .6f, .6f);
+            Physics.SyncTransforms();
+            PressPickupKey(pickup, Key.F);
+            Assert.AreEqual(priorItemCount, ItemCount(inventory), "A separate obstacle still blocks F");
+        }
+        finally
+        {
+            Object.Destroy(obstacle);
+        }
+        yield return null;
+        Physics.SyncTransforms();
+
+        PressPickupKey(pickup, Key.F);
+        yield return null;
+        Assert.IsTrue(item == null, "The player collects the product from its original shelf");
+        Assert.AreEqual(priorItemCount + 1, ItemCount(inventory));
+    }
+
+    [UnityTest]
+    public IEnumerator PickupUnlocksMovementWhenGrabAnimationStalls()
+    {
+        Place(starts.Single(t => t.name == "Living Room").position + Vector3.up * .5f, Quaternion.identity);
+        yield return Hold(20);
+        var pickup = player.GetComponent("PlayerPickup");
+        var movement = player.GetComponent("Movement");
+        var moveAmount = movement.GetType().GetProperty("MoveAmount");
+        var item = PlacePickupInFront();
+        animator.speed = 0f;
+        try
+        {
+            PressPickupKey(pickup, Key.F);
+            yield return Hold(1, Key.W);
+            Assert.IsTrue(item == null, "F collects even when the animator is stalled");
+            Assert.AreEqual(0f, (float)moveAmount.GetValue(movement), "Movement pauses for the grab");
+
+            yield return Hold(75, Key.W);
+            Assert.Greater((float)moveAmount.GetValue(movement), 0f, "The grab lock expires");
+        }
+        finally
+        {
+            animator.speed = 1f;
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator TimeoutEndsOperationAndRetryStartsFresh()
+    {
+        const System.Reflection.BindingFlags fields =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var control = player.GetComponentsInParent<MonoBehaviour>()
+            .Single(component => component.GetType().Name == "GameplayPauseMenuController");
+        var controlType = control.GetType();
+        var result = control.transform.Find("Pause Menu Canvas/Pause Overlay/Pause Frame/Pause Card/Operation Result Page");
+        var deadline = controlType.GetField("operationDeadline", fields);
+        var displayedSeconds = controlType.GetField("displayedSeconds", fields);
+        var inventory = (MonoBehaviour)new SerializedObject(player.GetComponent("Movement"))
+            .FindProperty("inventory").objectReferenceValue;
+
+        deadline.SetValue(control, Time.realtimeSinceStartupAsDouble + 0.2d);
+        control.SendMessage("SetPaused", true);
+        yield return new WaitForSecondsRealtime(0.3f);
+        Assert.IsFalse(result.gameObject.activeInHierarchy, "The operation clock stops during pause");
+        control.SendMessage("SetPaused", false);
+        inventory.SendMessage("ToggleInventory");
+
+        deadline.SetValue(control, Time.realtimeSinceStartupAsDouble - 1d);
+        yield return null;
+        Assert.AreEqual(0, displayedSeconds.GetValue(control));
+        Assert.IsTrue(result.gameObject.activeInHierarchy, "Timeout opens the operation result");
+        Assert.IsTrue(player.GetComponents<AudioSource>().Any(s => s.clip != null &&
+            s.clip.name == "Impact" && s.ignoreListenerPause && s.isPlaying));
+        Assert.AreEqual(0f, Time.timeScale);
+        Assert.IsFalse((bool)inventory.GetType().GetProperty("IsOpen").GetValue(inventory));
+        Assert.IsTrue((bool)controlType.GetProperty("BlocksGameplayInput").GetValue(control));
+
+        control.SendMessage("RetryOperation");
+        for (int frame = 0; frame < 90 && control != null; frame++)
+            yield return null;
+        Assert.IsTrue(control == null, "Retry reloads the map");
+        yield return null;
+
+        var nextPlayer = Object.FindObjectsByType<CharacterController>(FindObjectsSortMode.None).Single();
+        var nextControl = nextPlayer.GetComponentsInParent<MonoBehaviour>()
+            .Single(component => component.GetType() == controlType);
+        Assert.AreEqual("MainMap", SceneManager.GetActiveScene().name);
+        Assert.AreEqual(67, displayedSeconds.GetValue(nextControl));
+        Assert.AreEqual(1f, Time.timeScale);
+        Assert.IsFalse(AudioListener.pause, "The new operation restores gameplay audio");
+    }
+
+    [UnityTest]
+    public IEnumerator ShelterAcceptsInteractionOnlyFromTheEntranceAndReportsSupplies()
+    {
+        var control = player.GetComponentsInParent<MonoBehaviour>()
+            .Single(component => component.GetType().Name == "GameplayPauseMenuController");
+        var shelter = (Transform)new SerializedObject(control).FindProperty("shelterEntrance").objectReferenceValue;
+        Assert.IsNotNull(shelter, "MainMap has an assigned shelter entrance");
+        var card = control.transform.Find("Pause Menu Canvas/Pause Overlay/Pause Frame/Pause Card");
+        var result = card.Find("Operation Result Page");
+        var inventory = (MonoBehaviour)new SerializedObject(player.GetComponent("Movement"))
+            .FindProperty("inventory").objectReferenceValue;
+        var pickup = player.GetComponent("PlayerPickup");
+
+        Place(starts.Single(t => t.name == "Living Room").position + Vector3.up * .5f, Quaternion.identity);
+        yield return Hold(20);
+        var item = PlacePickupInFront();
+        PressPickupKey(pickup, Key.F);
+        Assert.IsTrue(player.GetComponents<AudioSource>().Any(s => s.clip != null &&
+            s.clip.name == "Stow" && s.isPlaying));
+        yield return Hold(38);
+        Assert.IsTrue(item == null, "A world pickup was collected before evacuation");
+
+        PressPickupKey(control, Key.F, "UpdateShelterObjective");
+        Assert.IsFalse(result.gameObject.activeInHierarchy, "F cannot finish the operation from the house");
+
+        Vector3 approach = shelter.position + Vector3.right * 1.8f;
+        Place(approach + Vector3.up * 4f, Quaternion.identity);
+        PressPickupKey(control, Key.F, "UpdateShelterObjective");
+        Assert.IsFalse(result.gameObject.activeInHierarchy, "F cannot enter the shelter from another height");
+
+        Place(approach + Vector3.up * 1.45f, Quaternion.identity);
+        yield return Hold(15);
+        Assert.IsTrue(body.isGrounded, "The area beside the hatch is walkable");
+        inventory.SendMessage("ToggleInventory");
+        PressPickupKey(control, Key.F, "UpdateShelterObjective");
+        Assert.IsFalse(result.gameObject.activeInHierarchy, "Inventory blocks shelter interaction");
+        inventory.SendMessage("CloseInventory");
+
+        PressPickupKey(control, Key.F, "UpdateShelterObjective");
+        Assert.IsTrue(result.gameObject.activeInHierarchy, "F at the hatch completes the operation");
+        Assert.IsTrue(player.GetComponents<AudioSource>().Any(s => s.clip != null &&
+            s.clip.name == "Hatch" && s.ignoreListenerPause && s.isPlaying));
+        Assert.AreEqual(0f, Time.timeScale);
+        var subtitle = card.Find("Pause Subtitle").GetComponent("Text");
+        StringAssert.Contains("1   ·", (string)subtitle.GetType().GetProperty("text").GetValue(subtitle));
+    }
+
+    MonoBehaviour PlacePickupInFront()
+    {
+        var item = Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None)
+            .First(component => component && component.GetType().Name == "WorldPickup" &&
+                AssetDatabase.Contains(new SerializedObject(component).FindProperty("icon").objectReferenceValue));
+        var bounds = item.GetComponentInChildren<Collider>().bounds;
+        item.transform.position += player.position + player.forward * 1.5f - bounds.center;
+        Physics.SyncTransforms();
+        return item;
     }
 
     [UnityTest]
@@ -258,7 +593,7 @@ public class MainMapTests
         }
     }
 
-    void PressPickupKey(Component pickup, Key key)
+    void PressPickupKey(Component target, Key key, string updateMethod = "LateUpdate")
     {
         var settings = InputSystem.settings;
         var updateMode = settings.updateMode;
@@ -275,7 +610,7 @@ public class MainMapTests
             InputSystem.Update();
             Assert.IsTrue(keyboard[key].wasPressedThisFrame,
                 $"Virtual {key}, enabled={keyboard.enabled}, pressed={keyboard[key].isPressed}, updated={keyboard.wasUpdatedThisFrame}");
-            pickup.SendMessage("LateUpdate");
+            target.SendMessage(updateMethod);
             InputSystem.QueueStateEvent(keyboard, new KeyboardState());
             InputSystem.Update();
         }

@@ -58,6 +58,8 @@ public sealed class InventoryUI : MonoBehaviour
     public bool GameplayInputBlocked => IsOpen || MenuInputBlocked;
 
     public bool IsOpen => panel != null && panel.activeSelf;
+    internal event System.Action<bool> BackpackChanged;
+    internal event System.Action ItemAdded;
 
     public bool TryAddItem(Sprite item)
     {
@@ -92,7 +94,11 @@ public sealed class InventoryUI : MonoBehaviour
             Action = action,
             Nutrition = nutrition
         };
-        RefreshItemVisuals();
+        // Keep a hotbar icon being dragged intact when another item is picked up.
+        bool isHotbar = destination == hotbarItems;
+        Transform slot = isHotbar ? hotbarSlots[freeSlot] : inventorySlots[freeSlot];
+        if (slot != null) AddItemVisual(slot, item, isHotbar, freeSlot);
+        ItemAdded?.Invoke();
         return true;
     }
 
@@ -298,6 +304,7 @@ public sealed class InventoryUI : MonoBehaviour
         openAnimationProgress = 0f;
         isAnimatingOpen = Application.isPlaying;
         panel.SetActive(true);
+        BackpackChanged?.Invoke(true);
     }
 
     private void Update()
@@ -332,9 +339,10 @@ public sealed class InventoryUI : MonoBehaviour
 
     public void CloseInventory()
     {
-        if (!IsOpen) return;
+        // The hotbar also allows dragging while the backpack is closed.
         if (draggedItemObject != null)
             EndItemDrag(draggedItemObject);
+        if (!IsOpen) return;
         Cursor.lockState = previousCursorLock;
         Cursor.visible = previousCursorVisible;
         isAnimatingOpen = false;
@@ -343,6 +351,7 @@ public sealed class InventoryUI : MonoBehaviour
             panel.SetActive(false);
         if (inventoryButton != null)
             inventoryButton.SetActive(true);
+        if (!MenuInputBlocked) BackpackChanged?.Invoke(false);
     }
 
     private static GameObject CreatePanelObject(string objectName, Transform parent)
@@ -386,6 +395,7 @@ public sealed class InventoryUI : MonoBehaviour
 
     private void RefreshItemVisuals()
     {
+        hoveredItem = null;
         for (int i = 0; i < inventorySlots.Length; i++)
         {
             if (inventorySlots[i] == null)
@@ -472,6 +482,7 @@ public sealed class InventoryUI : MonoBehaviour
 
     private void BeginItemDrag(GameObject itemObject, int index, bool isHotbar, PointerEventData eventData)
     {
+        if (MenuInputBlocked || draggedItemObject != null) return;
         hoveredItem = null;
         draggedItemObject = itemObject;
         draggedItemOriginalParent = itemObject.transform.parent;
@@ -487,8 +498,9 @@ public sealed class InventoryUI : MonoBehaviour
         itemObject.GetComponent<CanvasGroup>().blocksRaycasts = false;
     }
 
-    private static void DragItem(GameObject itemObject, PointerEventData eventData)
+    private void DragItem(GameObject itemObject, PointerEventData eventData)
     {
+        if (itemObject != draggedItemObject) return;
         itemObject.transform.position = eventData.position;
     }
 
@@ -505,6 +517,7 @@ public sealed class InventoryUI : MonoBehaviour
         else
         {
             itemObject.transform.SetParent(draggedItemOriginalParent, false);
+            itemObject.transform.localScale = Vector3.one;
             itemObject.transform.localPosition = draggedItemOriginalPosition;
             group.blocksRaycasts = true;
         }
@@ -562,7 +575,8 @@ public sealed class InventoryUI : MonoBehaviour
             return;
 
         if (tooltipFont == null)
-            tooltipFont = Font.CreateDynamicFontFromOSFont("Arial", 16);
+            tooltipFont = Resources.Load<Font>("Fonts/RobotoMono-Regular") ??
+                Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
         const float margin = 12f;
         const float horizontalPadding = 12f;

@@ -9,25 +9,27 @@ public sealed class PlayerPickup : MonoBehaviour
     [SerializeField, Range(1f, 180f)] private float pickupAngle = 70f;
 
     private Collider[] nearby = new Collider[16];
+    private RaycastHit[] visibilityHits = new RaycastHit[8];
 
-    private Animator animator;
     private Movement movement;
+
+    public int CollectedSupplies { get; private set; }
 
     private void Awake()
     {
-        animator = GetComponentInChildren<Animator>();
         movement = GetComponent<Movement>();
     }
 
     private void LateUpdate()
     {
         if (inventory == null) return;
-        WorldPickup target = inventory.GameplayInputBlocked ? null : FindPickup();
+        bool pickupBlocked = inventory.GameplayInputBlocked || (movement != null && movement.IsGrabbing);
+        WorldPickup target = pickupBlocked ? null : FindPickup();
         if (target != null && Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame &&
             target.TryCollect(inventory))
         {
-            movement?.LockForGrabAnimation();
-            animator?.SetTrigger("Grab");
+            CollectedSupplies++;
+            if (movement != null) movement.PlayGrabAnimation();
             target = null;
         }
 
@@ -62,14 +64,40 @@ public sealed class PlayerPickup : MonoBehaviour
             direction.y = 0f;
             if (Vector3.Dot(transform.forward, direction) + 0.00001f < minCosine * direction.magnitude)
                 continue;
-            if (Physics.Linecast(eye, center, out RaycastHit obstruction,
-                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) &&
-                obstruction.collider.GetComponentInParent<WorldPickup>() != item)
+            if (!CanSeePickup(eye, center, item))
                 continue;
 
             nearest = item;
             nearestDistance = squaredDistance;
         }
         return nearest;
+    }
+
+    private bool CanSeePickup(Vector3 eye, Vector3 center, WorldPickup item)
+    {
+        if (!Physics.Linecast(eye, center, out RaycastHit first,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            return true;
+
+        if (first.collider != item.PickupSupport)
+            return first.collider.GetComponentInParent<WorldPickup>() == item;
+
+        // The shelf's movement collider encloses the product. Other obstacles still block pickup.
+        Vector3 direction = center - eye;
+        int count;
+        while ((count = Physics.RaycastNonAlloc(eye, direction, visibilityHits, direction.magnitude,
+                   Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) == visibilityHits.Length)
+            Array.Resize(ref visibilityHits, visibilityHits.Length * 2);
+
+        Collider nearest = null;
+        float distance = float.PositiveInfinity;
+        for (int i = 0; i < count; i++)
+        {
+            RaycastHit hit = visibilityHits[i];
+            if (hit.collider == item.PickupSupport || hit.distance >= distance) continue;
+            nearest = hit.collider;
+            distance = hit.distance;
+        }
+        return nearest == null || nearest.GetComponentInParent<WorldPickup>() == item;
     }
 }

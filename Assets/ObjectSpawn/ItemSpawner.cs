@@ -3,9 +3,19 @@ using UnityEngine;
 
 public class ItemSpawner : MonoBehaviour
 {
+    [System.Serializable]
+    private struct ShelfSupply
+    {
+        public GameObject model;
+        public Collider support;
+    }
+
     public Transform[] spawnPoints;
     [Range(0, 100)] public int spawnChance = 70;
     [Min(0.01f)] public float itemScale = 3f;
+    [SerializeField] private ShelfSupply[] storeSupplies;
+
+    private ShelterSupplyCatalog supplies;
 
     private static bool IsHouseMarker(Transform point)
     {
@@ -22,6 +32,14 @@ public class ItemSpawner : MonoBehaviour
 
     void Start()
     {
+        supplies = new ShelterSupplyCatalog();
+        if (!supplies.IsAvailable)
+        {
+            Debug.LogError("ItemSpawner: Supply icon atlas is missing or has the wrong dimensions.", this);
+            return;
+        }
+        BindStoreSupplies();
+
         GameObject[] items = Resources.LoadAll<GameObject>("Shelter20");
 
         if (items.Length == 0)
@@ -64,9 +82,32 @@ public class ItemSpawner : MonoBehaviour
             GameObject item = items[Random.Range(0, items.Length)];
             GameObject instance = Instantiate(item, point.position, point.rotation);
             instance.transform.localScale *= itemScale;
+            instance.transform.SetParent(transform, true);
+            if (!supplies.TryMakeCollectible(instance, item.name))
+            {
+                Debug.LogWarning($"ItemSpawner: No pickup setup for {item.name}.", this);
+                Destroy(instance);
+                continue;
+            }
             spawned++;
         }
 
         Debug.Log($"ItemSpawner: Spawned {spawned} items at {points.Count} markers.", this);
+    }
+
+    private void BindStoreSupplies()
+    {
+        if (storeSupplies == null) return;
+        foreach (ShelfSupply slot in storeSupplies)
+        {
+            if (slot.model == null || slot.support == null ||
+                !supplies.TryMakeCollectible(slot.model, slot.model.name, slot.support))
+                Debug.LogWarning("ItemSpawner: A store supply is missing its model, pickup or shelf.", this);
+        }
+    }
+
+    private void OnDestroy()
+    {
+        supplies?.ReleaseIcons();
     }
 }

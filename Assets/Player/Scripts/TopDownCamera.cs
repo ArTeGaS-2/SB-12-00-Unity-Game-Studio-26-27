@@ -20,6 +20,7 @@ public sealed class TopDownCamera : MonoBehaviour
     [SerializeField] private float turnSmoothTime = 0.2f;
 
     private Transform player;
+    private Movement movement;
     private Camera view;
     private Vector3 offset;
     private Quaternion viewRotation;
@@ -39,6 +40,7 @@ public sealed class TopDownCamera : MonoBehaviour
     {
         // Cache the player and camera, and remember the camera's starting offset and angle.
         player = transform.parent;
+        movement = player.GetComponent<Movement>();
         view = GetComponent<Camera>();
         // Save the camera prefab offset so each turn is calculated from the original view.
         startingOffset = transform.localPosition;
@@ -60,14 +62,21 @@ public sealed class TopDownCamera : MonoBehaviour
     private void UpdateView(Func<KeyCode, bool> keyDown)
     {
         // Q and E add a turn step relative to the camera's current target angle.
-        if (keyDown(KeyCode.Q))
-            targetTurnAngle += turnAngle;
-        else if (keyDown(KeyCode.E))
-            targetTurnAngle -= turnAngle;
+        bool inputBlocked = movement != null ? movement.GameplayInputBlocked : Time.timeScale == 0f;
+        if (!inputBlocked)
+        {
+            if (keyDown(KeyCode.Q))
+                targetTurnAngle += turnAngle;
+            else if (keyDown(KeyCode.E))
+                targetTurnAngle -= turnAngle;
+        }
 
         // Smoothly rotate both the camera position and view around the player's vertical axis.
-        currentTurnAngle = Mathf.SmoothDampAngle(
-            currentTurnAngle, targetTurnAngle, ref turnVelocity, turnSmoothTime);
+        if (Time.deltaTime > 0f)
+        {
+            currentTurnAngle = Mathf.SmoothDampAngle(
+                currentTurnAngle, targetTurnAngle, ref turnVelocity, turnSmoothTime);
+        }
         Quaternion turn = Quaternion.AngleAxis(currentTurnAngle, Vector3.up);
         offset = turn * startingOffset;
         viewRotation = turn * startingRotation;

@@ -28,6 +28,10 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
     GameObject pauseOverlay;
     GameObject pausePage;
     GameObject settingsPage;
+    GameObject operationResultPage;
+    Button retryOperationButton;
+    RectTransform pauseCard;
+    RectTransform pauseDecoration;
     Text qualityValue;
     Text brightnessValue;
     Text musicValue;
@@ -44,9 +48,10 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
     float musicVolume;
     bool fullscreen;
     InventoryUI inventory;
-    public bool BlocksGameplayInput => entering || paused || leaving;
+    public bool BlocksGameplayInput => entering || paused || operationEnded || leaving;
     bool entering = true;
     bool paused;
+    bool operationEnded;
     bool leaving;
 
     void Awake()
@@ -64,8 +69,10 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
     void Update()
     {
+        UpdateOperationCountdown();
+        UpdateShelterObjective();
         AnimatePause();
-        if (entering || leaving || !Input.GetKeyDown(KeyCode.Escape)) return;
+        if (entering || operationEnded || leaving || !Input.GetKeyDown(KeyCode.Escape)) return;
 
         if (!paused && inventory != null && inventory.IsOpen)
             inventory.CloseInventory();
@@ -83,8 +90,13 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
     void OnDestroy()
     {
+        if (inventory != null && operationAudio != null)
+        {
+            inventory.BackpackChanged -= operationAudio.Backpack;
+            inventory.ItemAdded -= operationAudio.Collect;
+        }
         if (countdownTick != null) Destroy(countdownTick);
-        if(paused && !leaving)RestorePausedState();
+        if (paused || operationEnded) RestorePausedState();
     }
 
 
@@ -151,13 +163,16 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         Stretch(pauseOverlay.GetComponent<RectTransform>());
 
         pauseGroup = pauseOverlay.AddComponent<CanvasGroup>();
-        AddDecoration(pauseOverlay.transform);
+        pauseDecoration = CreateRect("Pause Decoration", pauseOverlay.transform);
+        Stretch(pauseDecoration);
+        AddDecoration(pauseDecoration);
 
         var frame = CreateImage("Pause Frame", pauseOverlay.transform, Rust);
         Place(frame.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(900f, 840f), Vector2.zero);
         pauseShell = frame.rectTransform;
         var card = CreateImage("Pause Card", frame.transform, Dark);
         Place(card.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(886f, 826f), Vector2.zero);
+        pauseCard = card.rectTransform;
 
         var title = CreateText("Pause Title", card.transform, L("ПАУЗА", "ПАУЗА", "PAUSED"), 64, HotAmber);
         Place(title.rectTransform, new Vector2(0.5f, 0.88f), new Vector2(650f, 95f), Vector2.zero);
@@ -170,6 +185,7 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
         pausePage = CreatePage("Pause Page", card.transform);
         settingsPage = CreatePage("Settings Page", card.transform);
+        operationResultPage = CreatePage("Operation Result Page", card.transform);
 
         CreateButton("Continue", pausePage.transform, new Vector2(0.5f, 0.66f), new Vector2(620f, 96f), Vector2.zero,
             L("ПРОДОЛЖИТЬ", "ПРОДОВЖИТИ", "CONTINUE"), () => SetPaused(false));
@@ -180,6 +196,13 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
         var hint = CreateText("Pause Hint", pausePage.transform, L("ESC — ПРОДОЛЖИТЬ", "ESC — ПРОДОВЖИТИ", "ESC — CONTINUE"), 16, Muted);
         Place(hint.rectTransform, new Vector2(0.5f, 0.11f), new Vector2(570f, 38f), Vector2.zero);
+
+        retryOperationButton = CreateButton("Retry Operation", operationResultPage.transform,
+            new Vector2(0.5f, 0.60f), new Vector2(620f, 96f), Vector2.zero,
+            L("ПОВТОРИТЬ ОПЕРАЦИЮ", "ПОВТОРИТИ ОПЕРАЦІЮ", "RETRY OPERATION"), RetryOperation);
+        CreateButton("Result Exit To Submenu", operationResultPage.transform,
+            new Vector2(0.5f, 0.40f), new Vector2(620f, 96f), Vector2.zero,
+            L("ВЫЙТИ В ПОДМЕНЮ", "ВИЙТИ ДО ПІДМЕНЮ", "EXIT TO SUBMENU"), ExitToSubmenu);
 
         BuildSettingsPage();
 
@@ -192,6 +215,7 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
         pauseOverlay.SetActive(false);
         settingsPage.SetActive(false);
+        operationResultPage.SetActive(false);
     }
 
     void BuildSettingsPage()
@@ -239,21 +263,63 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
     void SetPaused(bool value)
     {
-        if (entering || leaving || paused == value) return;
-        if(value)
-        {
-            if (inventory != null && inventory.IsOpen) inventory.CloseInventory();
-            resumeTimeScale=Time.timeScale;resumeAudioPause=AudioListener.pause;
-            resumeCursorLock=Cursor.lockState;resumeCursorVisible=Cursor.visible;
-            Cursor.lockState=CursorLockMode.None;Cursor.visible=true;
-        }
-        else RestorePausedState();
+        if (entering || operationEnded || leaving || paused == value) return;
+
         SetOperationClockPaused(value);
         paused = value;
-        if(paused){Time.timeScale=0;AudioListener.pause=true;pauseGroup.alpha=0;pauseShell.localScale=Vector3.one*.975f;}
-        pauseOverlay.SetActive(paused);
-        if(pauseHudButton!=null)pauseHudButton.gameObject.SetActive(!paused);
-        if (paused) ShowPausePage();
+        if (paused)
+        {
+            SuspendGameplay();
+            ShowPausePage();
+        }
+        else
+        {
+            RestorePausedState();
+            pauseOverlay.SetActive(false);
+            pauseHudButton.gameObject.SetActive(true);
+        }
+    }
+
+    void SuspendGameplay()
+    {
+        if (inventory != null) inventory.CloseInventory();
+        resumeTimeScale = Time.timeScale;
+        resumeAudioPause = AudioListener.pause;
+        resumeCursorLock = Cursor.lockState;
+        resumeCursorVisible = Cursor.visible;
+
+        Time.timeScale = 0f;
+        AudioListener.pause = true;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        pauseGroup.alpha = 0f;
+        pauseShell.localScale = Vector3.one * 0.975f;
+        pauseOverlay.SetActive(true);
+        pauseHudButton.gameObject.SetActive(false);
+    }
+
+    void EndOperation(bool sheltered)
+    {
+        operationEnded = true;
+        SuspendGameplay();
+        operationAudio?.Finish(sheltered);
+        pauseShell.sizeDelta = new Vector2(900f, 620f);
+        pauseCard.sizeDelta = pauseShell.sizeDelta - new Vector2(14f, 14f);
+        pauseDecoration.gameObject.SetActive(false);
+        pausePage.SetActive(false);
+        settingsPage.SetActive(false);
+        operationResultPage.SetActive(true);
+        if (shelterPanel != null) shelterPanel.SetActive(false);
+        pauseHeading.text = sheltered
+            ? L("В УКРЫТИИ", "В УКРИТТІ", "SHELTER REACHED")
+            : L("ВРЕМЯ ВЫШЛО", "ЧАС ВИЙШОВ", "TIME IS UP");
+        int supplies = operationPickup != null ? operationPickup.CollectedSupplies : 0;
+        pauseSubtitle.text = sheltered
+            ? string.Format(L("ПРИПАСЫ: {0}   ·   ОСТАЛОСЬ: {1} СЕК", "ПРИПАСИ: {0}   ·   ЗАЛИШИЛОСЯ: {1} СЕК",
+                "SUPPLIES: {0}   ·   TIME LEFT: {1} SEC"), supplies, displayedSeconds)
+            : string.Format(L("СОБРАНО ПРИПАСОВ: {0}", "ЗІБРАНО ПРИПАСІВ: {0}", "SUPPLIES COLLECTED: {0}"), supplies);
+        if (EventSystem.current != null)
+            EventSystem.current.SetSelectedGameObject(retryOperationButton.gameObject);
     }
 
     void ShowPausePage()
@@ -360,7 +426,12 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
 
     void ExitToSubmenu()
     {
-        if (!leaving) StartCoroutine(ExitRoutine());
+        if (!leaving) StartCoroutine(LeaveGameplay(MainMenuScene, returnToSubmenu: true));
+    }
+
+    void RetryOperation()
+    {
+        if (!leaving) StartCoroutine(LeaveGameplay(gameObject.scene.name, returnToSubmenu: false));
     }
 
     IEnumerator RevealGameplay()
@@ -370,21 +441,27 @@ public sealed partial class GameplayPauseMenuController : MonoBehaviour
         operationDeadline = Time.realtimeSinceStartupAsDouble + OperationDurationSeconds;
         entering = false;
         transitionFade.blocksRaycasts = false;
+        operationAudio?.StartAlert();
     }
 
-    IEnumerator ExitRoutine()
+    IEnumerator LeaveGameplay(string sceneName, bool returnToSubmenu)
     {
         leaving = true;
-        AudioListener.pause = false;
-        Time.timeScale = 1f;
-        Cursor.lockState=CursorLockMode.None;Cursor.visible=true;
-        paused=false;
-        PlayerPrefs.SetInt(ReturnToSubmenuKey, 1);
-        PlayerPrefs.Save();
-
         transitionFade.blocksRaycasts = true;
         yield return FadeScene(0f, 1f);
-        SceneManager.LoadScene(MainMenuScene);
+
+        if (returnToSubmenu)
+        {
+            PlayerPrefs.SetInt(ReturnToSubmenuKey, 1);
+            PlayerPrefs.Save();
+        }
+        Time.timeScale = 1f;
+        AudioListener.pause = false;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        paused = false;
+        operationEnded = false;
+        SceneManager.LoadScene(sceneName);
     }
 
     IEnumerator FadeScene(float from, float to)
