@@ -5,7 +5,7 @@ data=json.load(open('sizes.json'))
 assert len(data)==20
 for name,row in data.items():
  bpy.ops.wm.read_factory_settings(use_empty=True)
- bpy.ops.wm.fbx_import(filepath=os.path.abspath('../../Assets/Shelter20/'+name+'.fbx'))
+ bpy.ops.wm.fbx_import(filepath=os.path.abspath('../../Assets/Resources/Shelter20/'+name+'.fbx'))
  o,=bpy.context.selected_objects
  pts=[o.matrix_world@p.co for p in o.data.vertices]
  assert abs(min(p.z for p in pts))<.00001

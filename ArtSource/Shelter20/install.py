@@ -2,7 +2,8 @@ from pathlib import Path
 import re,uuid,shutil,json
 root=Path(__file__).resolve().parent
 assets=root.parents[1]/'Assets'
-target=assets/'Shelter20'
+target=assets/'Resources'/'Shelter20'
+target.parent.mkdir(exist_ok=True)
 assert not target.exists()
 stage=root/'Shelter20'
 stage.mkdir()
